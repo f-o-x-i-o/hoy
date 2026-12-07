@@ -311,7 +311,11 @@ status();tick();setInterval(tick,1000);setInterval(sync,5*60e3);
 {let last=0;try{last=Number(sessionStorage.getItem('hoy.try')||0)}catch(e){}
  if(store.get('hoy.linked',0)&&!tokenOk()&&navigator.onLine!==false&&Date.now()-last>120e3)auth();}
 sync();
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+if('serviceWorker' in navigator){
+  const had=!!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(reg=>{document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')reg.update().catch(()=>{})})}).catch(()=>{});
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had&&!armed&&!ringing)location.reload()});
+}
 }
 </script>
 </body>
