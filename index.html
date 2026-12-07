@@ -125,7 +125,7 @@ function render(){
   const ns=loading?'load':list.map(c=>(c.e?c.e.id+c.e.start.getTime():'L')+c.st).join(',')+'|'+timed.map(e=>e.title+e.mins).join();
   if(ns!==sig){
     sig=ns;cards=loading?[]:list;
-    D.innerHTML=loading?'<article class="card on libre"><div class="n">Cargando el calendario…</div></article>':list.map((c,i)=>{
+    D.innerHTML=loading?'<article class="card on libre"><div class="n">'+(store.get('hoy.linked',0)?'Cargando el calendario…':'Tocá “Conectar calendario” arriba')+'</div></article>':list.map((c,i)=>{
       const e=c.e;
       if(c.st==='libre')return '<article class="card libre now" data-i="'+i+'"><div class="lab"><b>Ahora</b></div><div class="n">'+(timed.length?'Libre':'Nada en el calendario hoy')+'</div><div class="foot"><div class="sub"></div></div></article>';
       const lab=c.st==='past'?'Hecho':c.st==='now'?'Ahora':'';
@@ -185,13 +185,24 @@ function status(){
   $('arm').textContent=linked?'Activar alarmas':'Conectar calendario y activar alarmas';
 }
 const tokenOk=()=>tok&&tok.exp>Date.now()+60e3;
-function initGis(){
-  if(tc||!CID||!(window.google&&google.accounts&&google.accounts.oauth2))return;
-  tc=google.accounts.oauth2.initTokenClient({client_id:CID,scope:SCOPE,callback:res=>{
-    if(res&&res.access_token){tok={t:res.access_token,exp:Date.now()+Number(res.expires_in||3600)*1000};store.set('hoy.tok',tok);store.set('hoy.linked',1);sync()}
-  },error_callback:()=>{}});
+const RURI=new URL('./',location.href).href;
+function auth(){
+  if(!CID)return;
+  const st=Math.random().toString(36).slice(2);store.set('hoy.state',st);
+  try{sessionStorage.setItem('hoy.try',String(Date.now()))}catch(e){}
+  const q=new URLSearchParams({client_id:CID,redirect_uri:RURI,response_type:'token',scope:SCOPE,include_granted_scopes:'true',state:st});
+  if(!store.get('hoy.linked',0))q.set('prompt','consent');
+  location.href='https://accounts.google.com/o/oauth2/v2/auth?'+q;
 }
-function auth(){initGis();if(tc)tc.requestAccessToken({prompt:store.get('hoy.linked',0)?'':'consent'})}
+function takeToken(){
+  if(!location.hash||location.hash.length<2)return;
+  const h=new URLSearchParams(location.hash.slice(1));
+  if(h.get('access_token')&&h.get('state')===store.get('hoy.state',null)){
+    tok={t:h.get('access_token'),exp:Date.now()+Number(h.get('expires_in')||3600)*1000};
+    store.set('hoy.tok',tok);store.set('hoy.linked',1);
+  }
+  if(h.get('access_token')||h.get('error'))history.replaceState(null,'',RURI);
+}
 async function api(path){
   const r=await fetch('https://www.googleapis.com/calendar/v3/'+path,{headers:{Authorization:'Bearer '+tok.t}});
   if(r.status===401){tok=null;store.set('hoy.tok',null);throw new Error('auth')}
@@ -290,14 +301,15 @@ function tick(){
 $('arm').addEventListener('click',arm);
 $('reloj').addEventListener('click',full);
 $('off').addEventListener('click',stopRing);
-document.addEventListener('click',e=>{if(e.target.id!=='arm'&&store.get('hoy.linked',0)&&!tokenOk())auth()});
 $('estado').addEventListener('click',()=>{tokenOk()?sync():auth()});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){if(armed){lock();ctx&&ctx.resume().catch(()=>{})}tick();sync()}});
 window.addEventListener('online',sync);
 
+takeToken();
 {const c=store.get('hoy.cache',null);if(c&&Array.isArray(c.raw)){raw=c.raw;lastOk=c.lastOk||null;defList=c.def||[];rebuild()}}
 status();tick();setInterval(tick,1000);setInterval(sync,5*60e3);
-{const g=document.createElement('script');g.src='https://accounts.google.com/gsi/client';g.async=true;g.onload=()=>{initGis();sync()};document.head.appendChild(g)}
+{let last=0;try{last=Number(sessionStorage.getItem('hoy.try')||0)}catch(e){}
+ if(store.get('hoy.linked',0)&&!tokenOk()&&navigator.onLine!==false&&Date.now()-last>120e3)auth();}
 sync();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
