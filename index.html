@@ -82,7 +82,7 @@ button:focus-visible{outline:3px solid var(--acc);outline-offset:3px}
 </div>
 <script>
 {
-const CID=window.HOY_CLIENT_ID||'',SCOPE='https://www.googleapis.com/auth/calendar.readonly',CALNAME='Simon // Claude',GRACE=10*60e3,STALE=20*60e3;
+const CID=window.HOY_CLIENT_ID||'',SCOPE='https://www.googleapis.com/auth/calendar.readonly',CALID='1a07c3f1ae04710a69ec8a4e2f1bf0057ced93331fe3d29249918b0dbd54d124@group.calendar.google.com',GRACE=10*60e3,STALE=20*60e3;
 const DIAS=['Domingo','Lunes','Martes','Miércoles','Jueves','Viernes','Sábado'],MES=['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -180,6 +180,7 @@ function status(){
   let m='';
   if(!linked)m='';
   else if(!lastOk||Date.now()-lastOk>STALE)m=(lastOk?'Actualizado '+hm(new Date(lastOk))+' · ':'')+(navigator.onLine===false?'sin conexión':'tocá para actualizar');
+  if(linked&&!lastOk)m=!tokenOk()?'Tocá acá para conectar el calendario':(lastErr?'No pude leer el calendario ('+lastErr+') · tocá para reintentar':'');
   $('estado').textContent=m;
   $('arm').hidden=armed;
   $('arm').textContent=linked?'Activar alarmas':'Conectar calendario y activar alarmas';
@@ -209,24 +210,29 @@ async function api(path){
   if(!r.ok)throw new Error('http '+r.status);
   return r.json();
 }
+let lastErr='';
+function fromStore(){
+  if(!tokenOk()){const t=store.get('hoy.tok',null);if(t&&t.exp>Date.now()+60e3)tok=t}
+  const c=store.get('hoy.cache',null);
+  if(c&&Array.isArray(c.raw)&&(c.lastOk||0)>(lastOk||0)){raw=c.raw;lastOk=c.lastOk;defList=c.def||[];rebuild()}
+}
 async function sync(){
+  fromStore();
   if(busy||!tokenOk()){status();return}
   busy=true;
   try{
-    let cal=store.get('hoy.cal',null);
+    let cal=store.get('hoy.cal2',null);
     if(!cal||Date.now()-cal.ts>864e5){
-      const l=await api('users/me/calendarList?minAccessRole=reader&maxResults=250'),it=l.items||[];
-      const c=it.find(x=>x.summary===CALNAME)||it.find(x=>x.primary);
-      if(c)cal={id:c.id,def:(c.defaultReminders||[]).filter(x=>x.method==='popup').map(x=>x.minutes),ts:Date.now()},store.set('hoy.cal',cal);
+      let def=[];
+      try{const c=await api('users/me/calendarList/'+encodeURIComponent(CALID));def=(c.defaultReminders||[]).filter(x=>x.method==='popup').map(x=>x.minutes)}catch(e){if(e.message==='auth')throw e}
+      cal={id:CALID,def,ts:Date.now()};store.set('hoy.cal2',cal);
     }
-    if(cal){
-      const n=new Date(),a=new Date(n.getFullYear(),n.getMonth(),n.getDate()),b=new Date(a);b.setDate(b.getDate()+4);
-      const q=new URLSearchParams({timeMin:a.toISOString(),timeMax:b.toISOString(),singleEvents:'true',orderBy:'startTime',maxResults:'250'});
-      const d=await api('calendars/'+encodeURIComponent(cal.id)+'/events?'+q);
-      raw=d.items||[];defList=cal.def||[];lastOk=Date.now();
-      store.set('hoy.cache',{raw,lastOk,def:defList});rebuild();
-    }
-  }catch(e){/* sin conexión o token vencido: se sigue mostrando lo guardado */}
+    const n=new Date(),a=new Date(n.getFullYear(),n.getMonth(),n.getDate()),b=new Date(a);b.setDate(b.getDate()+4);
+    const q=new URLSearchParams({timeMin:a.toISOString(),timeMax:b.toISOString(),singleEvents:'true',orderBy:'startTime',maxResults:'250'});
+    const d=await api('calendars/'+encodeURIComponent(cal.id)+'/events?'+q);
+    raw=d.items||[];defList=cal.def||[];lastOk=Date.now();lastErr='';
+    store.set('hoy.cache',{raw,lastOk,def:defList});rebuild();
+  }catch(e){lastErr=String(e&&e.message||e)}
   busy=false;status();
 }
 
@@ -304,6 +310,7 @@ $('off').addEventListener('click',stopRing);
 $('estado').addEventListener('click',()=>{tokenOk()?sync():auth()});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){if(armed){lock();ctx&&ctx.resume().catch(()=>{})}tick();sync()}});
 window.addEventListener('online',sync);
+window.addEventListener('storage',e=>{if(e.key==='hoy.tok'||e.key==='hoy.cache')sync()});
 
 takeToken();
 {const c=store.get('hoy.cache',null);if(c&&Array.isArray(c.raw)){raw=c.raw;lastOk=c.lastOk||null;defList=c.def||[];rebuild()}}
