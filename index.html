@@ -187,12 +187,12 @@ function status(){
 }
 const tokenOk=()=>tok&&tok.exp>Date.now()+60e3;
 const RURI=new URL('./',location.href).href;
-function auth(){
+function auth(silent){
   if(!CID)return;
   const st=Math.random().toString(36).slice(2);store.set('hoy.state',st);
   try{sessionStorage.setItem('hoy.try',String(Date.now()))}catch(e){}
   const q=new URLSearchParams({client_id:CID,redirect_uri:RURI,response_type:'token',scope:SCOPE,include_granted_scopes:'true',state:st});
-  if(!store.get('hoy.linked',0))q.set('prompt','consent');
+  if(!store.get('hoy.linked',0))q.set('prompt','consent');else if(silent)q.set('prompt','none');
   location.href='https://accounts.google.com/o/oauth2/v2/auth?'+q;
 }
 function takeToken(){
@@ -202,7 +202,9 @@ function takeToken(){
     tok={t:h.get('access_token'),exp:Date.now()+Number(h.get('expires_in')||3600)*1000};
     store.set('hoy.tok',tok);store.set('hoy.linked',1);
   }
-  if(h.get('access_token')||h.get('error'))history.replaceState(null,'',RURI);
+  const er=h.get('error');
+  if(h.get('access_token')||er)history.replaceState(null,'',RURI);
+  if(er&&/required/.test(er)&&h.get('state')===store.get('hoy.state',null))setTimeout(()=>auth(false),0);
 }
 async function api(path){
   const r=await fetch('https://www.googleapis.com/calendar/v3/'+path,{headers:{Authorization:'Bearer '+tok.t}});
@@ -308,15 +310,16 @@ $('arm').addEventListener('click',arm);
 $('reloj').addEventListener('click',full);
 $('off').addEventListener('click',stopRing);
 $('estado').addEventListener('click',()=>{tokenOk()?sync():auth()});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){if(armed){lock();ctx&&ctx.resume().catch(()=>{})}tick();sync()}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){if(armed){lock();ctx&&ctx.resume().catch(()=>{})}tick();sync();autoAuth()}});
 window.addEventListener('online',sync);
 window.addEventListener('storage',e=>{if(e.key==='hoy.tok'||e.key==='hoy.cache')sync()});
 
 takeToken();
 {const c=store.get('hoy.cache',null);if(c&&Array.isArray(c.raw)){raw=c.raw;lastOk=c.lastOk||null;defList=c.def||[];rebuild()}}
 status();tick();setInterval(tick,1000);setInterval(sync,5*60e3);
-{let last=0;try{last=Number(sessionStorage.getItem('hoy.try')||0)}catch(e){}
- if(store.get('hoy.linked',0)&&!tokenOk()&&navigator.onLine!==false&&Date.now()-last>120e3)auth();}
+function autoAuth(){let last=0;try{last=Number(sessionStorage.getItem('hoy.try')||0)}catch(e){}
+ if(!armed&&!ringing&&store.get('hoy.linked',0)&&!tokenOk()&&navigator.onLine!==false&&Date.now()-last>120e3)auth(true);}
+autoAuth();
 sync();
 if('serviceWorker' in navigator){
   const had=!!navigator.serviceWorker.controller;
