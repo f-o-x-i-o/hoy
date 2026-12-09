@@ -1,0 +1,11 @@
+name = "hoy-push"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+workers_dev = true
+
+[triggers]
+crons = ["* * * * *"]
+
+[[kv_namespaces]]
+binding = "KV"
+id = "KV_ID"

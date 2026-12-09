@@ -35,6 +35,8 @@ button:focus-visible{outline:3px solid var(--acc);outline-offset:3px}
 #arm{display:flex;align-items:center;gap:12px;width:calc(100% - 40px);margin:4px 20px 14px;background:var(--ink);color:var(--bg);border:0;font-weight:700;font-size:clamp(18px,5vw,24px);padding:16px 18px;min-height:60px;text-align:left}
 #arm::before{content:"";width:12px;height:12px;border-radius:50%;background:var(--acc);flex:none;animation:pulse 1.6s ease-in-out infinite}
 #arm[hidden]{display:none}
+#pushb{display:block;width:calc(100% - 40px);margin:-4px 20px 14px;background:none;color:var(--ink);border:1.5px solid var(--line);font-weight:700;font-size:17px;padding:12px 16px;min-height:48px;text-align:left}
+#pushb[hidden]{display:none}
 #deck{flex:1;min-height:0;display:flex;gap:12px;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;padding:4px 10vw 12px;scroll-padding:0 10vw;scrollbar-width:none;outline:none}
 #deck::-webkit-scrollbar{display:none}
 .card{flex:0 0 80vw;max-width:520px;scroll-snap-align:center;display:flex;flex-direction:column;background:var(--card);border:1.5px solid var(--line);padding:20px 20px 22px;transform:scale(.93);opacity:.55;transition:transform .35s ease,opacity .35s ease;overflow:hidden}
@@ -74,6 +76,7 @@ button:focus-visible{outline:3px solid var(--acc);outline-offset:3px}
 <header class="top"><div id="fecha">Hoy</div><div id="reloj">--:--</div></header>
 <div id="allday"></div>
 <button id="arm" type="button">Activar alarmas</button>
+<button id="pushb" type="button" hidden>Que suenen con la app cerrada</button>
 <div id="deck" tabindex="0" aria-label="Tareas del día"></div>
 <div id="estado"></div>
 <div id="al" hidden role="alertdialog" aria-labelledby="alT">
@@ -181,7 +184,9 @@ function status(){
   if(!linked)m='';
   else if(!lastOk||Date.now()-lastOk>STALE)m=(lastOk?'Actualizado '+hm(new Date(lastOk))+' · ':'')+(navigator.onLine===false?'sin conexión':'tocá para actualizar');
   if(linked&&!lastOk)m=!tokenOk()?'Tocá acá para conectar el calendario':(lastErr?'No pude leer el calendario ('+lastErr+') · tocá para reintentar':'');
+  if(pushErr)m=pushErr;
   $('estado').textContent=m;
+  $('pushb').hidden=!canPush||!!store.get('hoy.pushKey',null);
   $('arm').hidden=armed;
   $('arm').textContent=linked?'Activar alarmas':'Conectar calendario y activar alarmas';
 }
@@ -212,7 +217,7 @@ async function api(path){
   if(!r.ok)throw new Error('http '+r.status);
   return r.json();
 }
-let lastErr='';
+let lastErr='',pushErr='',linking=false;
 function fromStore(){
   if(!tokenOk()){const t=store.get('hoy.tok',null);if(t&&t.exp>Date.now()+60e3)tok=t}
   const c=store.get('hoy.cache',null);
@@ -315,10 +320,44 @@ window.addEventListener('online',sync);
 window.addEventListener('storage',e=>{if(e.key==='hoy.tok'||e.key==='hoy.cache')sync()});
 
 takeToken();
+/* ---- avisos push (suenan con la app cerrada) ---- */
+const PUSH=window.HOY_PUSH||'',canPush=!!PUSH&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+const unb64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+async function subscribe(){
+  const reg=await navigator.serviceWorker.ready;
+  let s=await reg.pushManager.getSubscription();
+  if(!s){const {key}=await (await fetch(PUSH+'/vapid')).json();s=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:unb64(key)})}
+  return s.toJSON();
+}
+const post=(path,b)=>fetch(PUSH+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)}).then(r=>r.json());
+$('pushb').addEventListener('click',async()=>{
+  if(await Notification.requestPermission()!=='granted'){pushErr='Android no dio permiso de notificaciones para Hoy';status();return}
+  const st='p'+Math.random().toString(36).slice(2);store.set('hoy.pstate',st);
+  location.href='https://accounts.google.com/o/oauth2/v2/auth?'+new URLSearchParams({client_id:CID,redirect_uri:RURI,response_type:'code',access_type:'offline',prompt:'consent',scope:SCOPE,state:st});
+});
+async function takeCode(){
+  const q=new URLSearchParams(location.search),code=q.get('code');
+  if(!code&&!q.get('error'))return;
+  history.replaceState(null,'',RURI);
+  if(!code||q.get('state')!==store.get('hoy.pstate',null))return;
+  pushErr='Activando avisos…';linking=true;status();
+  try{
+    const sub=await subscribe(),d=await post('/link',{code,sub});
+    if(!d.key)throw new Error(d.error||'error');
+    store.set('hoy.pushKey',d.key);store.set('hoy.psub',JSON.stringify(sub));pushErr='';
+  }catch(e){pushErr='No pude activar los avisos ('+(e&&e.message||e)+') · probá de nuevo'}
+  linking=false;status();autoAuth();
+}
+async function keepSub(){
+  const k=store.get('hoy.pushKey',null);
+  if(!canPush||!k||Notification.permission!=='granted')return;
+  try{const sub=await subscribe(),j=JSON.stringify(sub);if(j!==store.get('hoy.psub',null)){await post('/sub',{key:k,sub});store.set('hoy.psub',j)}}catch(e){}
+}
+if(canPush){takeCode();keepSub()}
 {const c=store.get('hoy.cache',null);if(c&&Array.isArray(c.raw)){raw=c.raw;lastOk=c.lastOk||null;defList=c.def||[];rebuild()}}
 status();tick();setInterval(tick,1000);setInterval(sync,5*60e3);
 function autoAuth(){let last=0;try{last=Number(sessionStorage.getItem('hoy.try')||0)}catch(e){}
- if(!armed&&!ringing&&store.get('hoy.linked',0)&&!tokenOk()&&navigator.onLine!==false&&Date.now()-last>120e3)auth(true);}
+ if(!linking&&!armed&&!ringing&&store.get('hoy.linked',0)&&!tokenOk()&&navigator.onLine!==false&&Date.now()-last>120e3)auth(true);}
 autoAuth();
 sync();
 if('serviceWorker' in navigator){
